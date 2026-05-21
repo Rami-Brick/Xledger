@@ -15,7 +15,7 @@ import {
   formatSalaryMonthLabel,
   isSalaryMonthDifferentFromEntryDate,
 } from '@/features/transactions/salaryMonth'
-import { categoryConfig } from '@/features/transactions/categories'
+import { categoryConfig, categoryCircleColor } from '@/features/transactions/categories'
 import DeleteConfirmDialog from '@/components/DeleteConfirmDialog'
 import EditTransactionDialog from '@/features/transactions/EditTransactionDialog'
 import { Input } from '@/components/ui/input'
@@ -35,11 +35,9 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Popover as PopoverPrimitive } from 'radix-ui'
 import {
-  AvatarCircle,
   CircularIconButton,
   GlassPanel,
   PillButton,
-  type SegmentColor,
 } from '@/components/system-ui/primitives'
 import { formatDate } from '@/lib/format'
 import { useCurrency } from '@/features/branches/useCurrency'
@@ -99,23 +97,6 @@ function getCategoryFilterFromSearchParams(searchParams: URLSearchParams) {
 
 function getIncludeInternalFromSearchParams(searchParams: URLSearchParams) {
   return searchParams.get('includeInternal') === 'true'
-}
-
-const AVATAR_COLOR_ROTATION: SegmentColor[] = [
-  'blue',
-  'magenta',
-  'cyan',
-  'orange',
-  'silver',
-  'chartreuse',
-]
-
-function avatarColorForCategory(category: string): SegmentColor {
-  let hash = 0
-  for (let i = 0; i < category.length; i++) {
-    hash = (hash * 31 + category.charCodeAt(i)) >>> 0
-  }
-  return AVATAR_COLOR_ROTATION[hash % AVATAR_COLOR_ROTATION.length]
 }
 
 const PAGE_SIZE = 50
@@ -502,19 +483,16 @@ export default function HistoryPage() {
                   key={transaction.id}
                   className="grid items-center gap-3 rounded-2xl px-2 py-3 md:py-3.5 grid-cols-[36px_minmax(0,1fr)_auto]"
                 >
-                  <AvatarCircle
-                    name={displayName}
-                    color={avatarColorForCategory(transaction.category)}
-                    size="md"
-                    badge={
-                      <span
-                        className="inline-flex size-4 items-center justify-center rounded-full bg-[#0A0B0A] ring-1 ring-white/[0.08]"
-                        aria-hidden
-                      >
-                        <Icon className="size-2.5 text-white/80" />
-                      </span>
-                    }
-                  />
+                  <span
+                    aria-hidden
+                    className="inline-flex size-9 items-center justify-center rounded-full [&>svg]:size-[18px]"
+                    style={{
+                      backgroundColor: categoryCircleColor[transaction.category].bg,
+                      color: categoryCircleColor[transaction.category].fg,
+                    }}
+                  >
+                    <Icon />
+                  </span>
 
                   <div className="min-w-0 flex flex-col gap-0.5">
                     <span className="truncate text-sm font-medium text-white md:text-[15px]">

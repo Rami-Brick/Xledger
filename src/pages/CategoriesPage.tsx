@@ -19,7 +19,7 @@ import {
   getTransactions,
   type Category,
 } from '@/features/transactions/api'
-import { categoryConfig } from '@/features/transactions/categories'
+import { categoryConfig, categoryCircleColor } from '@/features/transactions/categories'
 import { getFixedCharges, type FixedCharge } from '@/features/fixed-charges/api'
 import { getLoanBalances, getLoanContacts, type LoanContact } from '@/features/loan-contacts/api'
 import {
@@ -103,21 +103,6 @@ interface InvestmentBalance {
 
 const LOAN_HISTORY_PAGE_SIZE = 5
 const INVESTMENT_HISTORY_PAGE_SIZE = 5
-
-// Distinct hex per category — mirrors AddTransactionPage so colors stay consistent.
-const CATEGORY_COLOR: Record<Category, { bg: string; fg: string }> = {
-  Salaires:       { bg: '#2D7CF6', fg: '#FFFFFF' },
-  'Charges fixes':{ bg: '#D94BF4', fg: '#FFFFFF' },
-  Fournisseurs:   { bg: '#FF9A18', fg: '#0A0B0A' },
-  Transport:      { bg: '#FFC933', fg: '#0A0B0A' },
-  Packaging:      { bg: '#38D3D3', fg: '#0A0B0A' },
-  Sponsoring:     { bg: '#FF5DA2', fg: '#FFFFFF' },
-  Subscriptions:  { bg: '#8B5CF6', fg: '#FFFFFF' },
-  'Prêts':        { bg: '#F97316', fg: '#0A0B0A' },
-  Investissements:{ bg: '#10B981', fg: '#FFFFFF' },
-  Divers:         { bg: '#D7D9DF', fg: '#0A0B0A' },
-  Recettes:       { bg: '#B8EB3C', fg: '#0A0B0A' },
-}
 
 function getEntityName(transaction: TransactionRow): string {
   if (transaction.employees) return transaction.employees.name
@@ -402,7 +387,7 @@ export default function CategoriesPage() {
             {summaries.map((summary) => {
               const config = categoryConfig[summary.category as Category]
               const Icon = config.icon
-              const color = CATEGORY_COLOR[summary.category as Category]
+              const color = categoryCircleColor[summary.category as Category]
 
               return (
                 <button
@@ -442,7 +427,7 @@ export default function CategoriesPage() {
   // ─── Detail state ───────────────────────────────────────────────────────────
   const config = categoryConfig[selectedCategory]
   const Icon = config.icon
-  const color = CATEGORY_COLOR[selectedCategory]
+  const color = categoryCircleColor[selectedCategory]
 
   const renderEntities = () => {
     switch (selectedCategory) {
