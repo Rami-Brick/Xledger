@@ -101,3 +101,18 @@ export const categoryConfig: Record<Category, CategoryConfig> = {
     type: 'revenue',
   },
 }
+
+// Distinct hex per category — shared so circles match across pages.
+export const categoryCircleColor: Record<Category, { bg: string; fg: string }> = {
+  Salaires:        { bg: '#2D7CF6', fg: '#FFFFFF' },
+  'Charges fixes': { bg: '#D94BF4', fg: '#FFFFFF' },
+  Fournisseurs:    { bg: '#FF9A18', fg: '#0A0B0A' },
+  Transport:       { bg: '#FFC933', fg: '#0A0B0A' },
+  Packaging:       { bg: '#38D3D3', fg: '#0A0B0A' },
+  Sponsoring:      { bg: '#FF5DA2', fg: '#FFFFFF' },
+  Subscriptions:   { bg: '#8B5CF6', fg: '#FFFFFF' },
+  'Prêts':         { bg: '#F97316', fg: '#0A0B0A' },
+  Investissements: { bg: '#10B981', fg: '#FFFFFF' },
+  Divers:          { bg: '#D7D9DF', fg: '#0A0B0A' },
+  Recettes:        { bg: '#B8EB3C', fg: '#0A0B0A' },
+}
