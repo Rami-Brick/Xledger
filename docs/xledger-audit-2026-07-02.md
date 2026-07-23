@@ -25,8 +25,18 @@ The app is, on the whole, more carefully built than most internal tools — the 
 
 ## CRITICAL
 
-### C1. Every financial total is silently wrong past 1,000 transactions per branch [verified in code · confirmed not-yet-triggered on production]
-**Live status:** Tunisia has **530** transactions, Libya **92** — both under 1,000, so **today's totals are correct**. This is a countdown, not a current fault: when Tunisia crosses 1,000 the dashboard balance silently goes wrong with no error. Fix before then.
+### C1. Every financial total is silently wrong past 1,000 transactions per branch [verified in code · fix IN PROGRESS]
+**Live status:** Tunisia ~600 main-view transactions, Libya ~107 (2026-07-02) — both under 1,000, so **today's totals are correct**. Fix underway before Tunisia crosses 1,000.
+
+**✅ Slice 1 (Dashboard) DONE & verified — 2026-07-02.** Added `SECURITY INVOKER` aggregation RPCs `dashboard_stats`, `monthly_summary`, `category_breakdown_current_month` (migration `supabase/migrations/20260702_c1_dashboard_aggregation_rpcs.sql`) + a `(branch_id, category, date)` index. Rewired `src/features/dashboard/api.ts` to call them (signatures unchanged, so pages are untouched). Verified: (a) parity — RPCs match the current JS numbers to the dinar on live data; (b) cap test — seeded 1,200 rows summing to 120,000; the RPC returned **120,000** where the old client path returned **100,000** (short by 20k). Also closes the dashboard's UTC month-boundary bug (H6).
+
+**✅ Slice 2 (Reports) DONE & verified — 2026-07-02.** Added 6 `SECURITY INVOKER` RPCs — `report_category_expense_totals`, `report_salary_totals`, `report_product_totals`, `report_daily_revenue`, `report_subcategory_breakdown`, `report_category_pie` (migration `supabase/migrations/20260702_c1_reports_aggregation_rpcs.sql`). New `src/features/reports/api.ts` holds typed wrappers; `src/pages/ReportsPage.tsx` rewired to use them, with the 6 independent report queries now run in `Promise.all` instead of a sequential waterfall. **CSV export** now pages through all rows in 1000-row chunks (`fetchAllTransactionsForExport`) and exports **raw numeric amounts** (dropped the round-and-comma-group that corrupted the file). Verified: parity — all 5 aggregate checks diff=0 on live data; cap test — 1,200 expense rows totalling 60,000 returned **60,000** vs the old capped **50,000**. Strict `tsc --noEmit` and `vite build` both clean.
+
+**✅ Slice 3 (Categories & Salaries) DONE & verified — 2026-07-02.** Added `category_summary_current_month`, `category_period_totals`, `salary_status`, `salary_status_by_month` (migration `supabase/migrations/20260702_c1_categories_salaries_aggregation_rpcs.sql`), all `SECURITY INVOKER`. Rewired `CategoriesPage.tsx` (overview + per-category all-time/this-month/last-month totals), `SalariesPage.tsx` (per-employee paid), and `SalairesForm.tsx` (prefill "already paid this month"). The salary path reproduces the effective-month rule (`COALESCE(salary_month, date)`) exactly. Verified: parity — all checks match on live data including a cross-month case (June has 4 salaries paid in other months); cap test — 1,200 salary rows dated in July but attributed to June returned the full **24,000** for June (old capped path: 20,000), confirming both the cap fix *and* correct cross-month attribution. Also fixes the CategoriesPage this-month/last-month UTC boundary bug (H6). Strict `tsc` + `vite build` clean.
+
+Remaining slices (Loans/Investments balances, History pagination) tracked in `docs/c1-fix-plan-1000-row-cap.md`.
+
+Original finding (still applies to the un-migrated slices):
 
 Supabase/PostgREST caps any `.select()` at **1,000 rows** (`supabase/config.toml:18`, `max_rows = 1000`; same on hosted). The app computes all aggregates *client-side* by fetching raw transaction rows and summing in JS, with **no pagination** anywhere except the logs page.
 

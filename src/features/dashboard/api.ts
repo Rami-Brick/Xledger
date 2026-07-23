@@ -21,40 +21,43 @@ export interface CategoryBreakdown {
   total_amount: number
 }
 
+// Shapes returned by the aggregation RPCs. The Supabase client is untyped
+// (rpc() returns `any`), so we annotate the rows explicitly at the boundary.
+interface DashboardStatsRow {
+  total_balance: number | string
+  revenue_this_month: number | string
+  expenses_this_month: number | string
+}
+interface MonthlySummaryRow {
+  month: string
+  total_revenue: number | string
+  total_expenses: number | string
+  net: number | string
+}
+interface CategoryBreakdownRow {
+  category: string
+  transaction_count: number | string
+  total_amount: number | string
+}
+
 export async function getDashboardStats(branchId: string): Promise<DashboardStats> {
-  const { data: allTx, error: allErr } = await supabase
-    .from('transactions')
-    .select('amount')
-    .eq('branch_id', branchId)
-    .or(MAIN_VIEW_TRANSACTIONS_FILTER)
+  // Aggregated server-side (see dashboard_stats RPC). This avoids PostgREST's
+  // 1000-row cap that made the client-side sum silently wrong past 1000 rows,
+  // and buckets the current month on the plain date column (no UTC drift).
+  const { data, error } = await supabase.rpc('dashboard_stats', { p_branch_id: branchId })
 
-  if (allErr) throw allErr
+  if (error) throw error
 
-  const totalBalance = (allTx || []).reduce((sum, tx) => sum + Number(tx.amount), 0)
-
-  const startOfMonth = new Date()
-  startOfMonth.setDate(1)
-  const startStr = startOfMonth.toISOString().split('T')[0]
-
-  const { data: monthTx, error: monthErr } = await supabase
-    .from('transactions')
-    .select('amount')
-    .eq('branch_id', branchId)
-    .gte('date', startStr)
-    .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-
-  if (monthErr) throw monthErr
-
-  const revenueThisMonth = (monthTx || [])
-    .filter((tx) => Number(tx.amount) > 0)
-    .reduce((sum, tx) => sum + Number(tx.amount), 0)
-
-  const expensesThisMonth = (monthTx || [])
-    .filter((tx) => Number(tx.amount) < 0)
-    .reduce((sum, tx) => sum + Math.abs(Number(tx.amount)), 0)
+  const row: DashboardStatsRow = (data as DashboardStatsRow[] | null)?.[0] ?? {
+    total_balance: 0,
+    revenue_this_month: 0,
+    expenses_this_month: 0,
+  }
+  const revenueThisMonth = Number(row.revenue_this_month)
+  const expensesThisMonth = Number(row.expenses_this_month)
 
   return {
-    totalBalance,
+    totalBalance: Number(row.total_balance),
     revenueThisMonth,
     expensesThisMonth,
     netThisMonth: revenueThisMonth - expensesThisMonth,
@@ -62,70 +65,36 @@ export async function getDashboardStats(branchId: string): Promise<DashboardStat
 }
 
 export async function getMonthlySummary(branchId: string): Promise<MonthlySummary[]> {
-  const { data, error } = await supabase
-    .from('transactions')
-    .select('date, amount')
-    .eq('branch_id', branchId)
-    .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-    .order('date', { ascending: true })
+  // Aggregated server-side (see monthly_summary RPC), ordered ascending. The DB
+  // returns every month; the dashboard chart shows the most recent 12.
+  const { data, error } = await supabase.rpc('monthly_summary', { p_branch_id: branchId })
 
   if (error) throw error
 
-  const monthMap = new Map<string, MonthlySummary>()
+  const rows = ((data as MonthlySummaryRow[] | null) ?? []).map((row) => ({
+    month: `${String(row.month).slice(0, 7)}-01`,
+    total_revenue: Number(row.total_revenue),
+    total_expenses: Number(row.total_expenses),
+    net: Number(row.net),
+  }))
 
-  for (const row of data || []) {
-    const amount = Number(row.amount)
-    const month = `${row.date.slice(0, 7)}-01`
-    const existing = monthMap.get(month) || {
-      month,
-      total_revenue: 0,
-      total_expenses: 0,
-      net: 0,
-    }
-
-    if (amount >= 0) {
-      existing.total_revenue += amount
-    } else {
-      existing.total_expenses += Math.abs(amount)
-    }
-
-    existing.net = existing.total_revenue - existing.total_expenses
-    monthMap.set(month, existing)
-  }
-
-  return Array.from(monthMap.values()).slice(-12)
+  return rows.slice(-12)
 }
 
 export async function getCategoryBreakdown(branchId: string): Promise<CategoryBreakdown[]> {
-  const startOfMonth = new Date()
-  startOfMonth.setDate(1)
-  const startStr = startOfMonth.toISOString().split('T')[0]
-
-  const { data, error } = await supabase
-    .from('transactions')
-    .select('category, amount')
-    .eq('branch_id', branchId)
-    .gte('date', startStr)
-    .lt('amount', 0)
-    .or(MAIN_VIEW_TRANSACTIONS_FILTER)
+  // Aggregated server-side (see category_breakdown_current_month RPC). Buckets the
+  // current month on the plain date column, fixing the previous UTC-boundary drift.
+  const { data, error } = await supabase.rpc('category_breakdown_current_month', {
+    p_branch_id: branchId,
+  })
 
   if (error) throw error
 
-  const categoryMap = new Map<string, CategoryBreakdown>()
-
-  for (const row of data || []) {
-    const existing = categoryMap.get(row.category) || {
-      category: row.category,
-      transaction_count: 0,
-      total_amount: 0,
-    }
-
-    existing.transaction_count += 1
-    existing.total_amount += Math.abs(Number(row.amount))
-    categoryMap.set(row.category, existing)
-  }
-
-  return Array.from(categoryMap.values())
+  return ((data as CategoryBreakdownRow[] | null) ?? []).map((row) => ({
+    category: row.category,
+    transaction_count: Number(row.transaction_count),
+    total_amount: Number(row.total_amount),
+  }))
 }
 
 export async function getRecentTransactions(branchId: string) {

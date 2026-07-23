@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
-import { supabase } from '@/lib/supabase'
 import {
-  MAIN_VIEW_TRANSACTIONS_FILTER,
-  type Category,
-} from '@/features/transactions/api'
+  getMonthlySummary,
+  getCategoryExpenseTotals,
+  getSalaryTotals,
+  getProductTotals,
+  getDailyRevenue,
+  getSubcategoryBreakdown,
+  getCategoryPie,
+  fetchAllTransactionsForExport,
+} from '@/features/reports/api'
 import { getLoanBalances } from '@/features/loan-contacts/api'
 import { useBranch } from '@/features/branches/BranchProvider'
 import BranchGlow from '@/features/branches/BranchGlow'
@@ -64,8 +69,6 @@ const CATEGORY_COLOR: Record<string, { bg: string; fg: string }> = {
 const REVENUE_COLOR = '#38D3D3' // cyan
 const EXPENSE_COLOR = '#D94BF4' // magenta
 const NET_COLOR = '#E8F21D'     // chartreuse (only shown on one chart — still scarce)
-
-const SUBCATEGORY_CATEGORIES = new Set<Category>(['Transport', 'Packaging'])
 
 const TOOLTIP_STYLE = {
   background: 'rgba(20,20,20,0.95)',
@@ -132,20 +135,6 @@ interface SubcategoryBreakdownRow {
   count: number
 }
 
-interface ExportTxRow {
-  date: string
-  category: string
-  description: string | null
-  amount: number | string
-  employees: { name: string } | null
-  fixed_charges: { name: string } | null
-  products: { name: string } | null
-  subcategories: { name: string } | null
-  subscriptions: { name: string } | null
-  loan_contacts: { name: string } | null
-  investment_recipients: { name: string } | null
-}
-
 function getDefaultDateRange() {
   const now = new Date()
   const start = new Date(now.getFullYear(), now.getMonth(), 1)
@@ -191,7 +180,9 @@ function downloadCSV(data: ExportTransaction[], filename: string, currencyCode: 
     t.category,
     t.entity,
     t.description || '',
-    formatWholeDinars(Number(t.amount)),
+    // Raw numeric amount — no rounding/grouping so spreadsheets parse it and
+    // decimal values aren't silently distorted.
+    String(Number(t.amount)),
   ])
   const csv = [headers, ...rows].map((r) => r.map((c) => `"${c}"`).join(',')).join('\n')
   const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' })
@@ -270,196 +261,33 @@ export default function ReportsPage() {
     if (!branchId) return
     setLoading(true)
     try {
-      const { data: monthlyData, error: monthlyError } = await supabase
-        .from('transactions')
-        .select('date, amount')
-        .eq('branch_id', branchId)
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-        .order('date', { ascending: true })
+      // All aggregation is done server-side (see features/reports/api.ts). These
+      // queries are independent, so run them in parallel instead of a waterfall.
+      const [monthly, categories, salaries, products, daily, subcats] = await Promise.all([
+        getMonthlySummary(branchId),
+        getCategoryExpenseTotals(branchId, startDate, endDate),
+        getSalaryTotals(branchId, startDate, endDate),
+        getProductTotals(branchId, startDate, endDate),
+        showDailyChart
+          ? getDailyRevenue(branchId, startDate, endDate)
+          : Promise.resolve([] as DailyRevenuePoint[]),
+        getSubcategoryBreakdown(branchId, startDate, endDate),
+      ])
 
-      if (monthlyError) throw monthlyError
-
-      const monthMap = new Map<string, MonthlySummaryRow>()
-      for (const row of monthlyData || []) {
-        const month = `${row.date.slice(0, 7)}-01`
-        const amount = Number(row.amount)
-        const existing = monthMap.get(month) || {
-          month,
-          total_revenue: 0,
-          total_expenses: 0,
-          net: 0,
-        }
-
-        if (amount >= 0) {
-          existing.total_revenue += amount
-        } else {
-          existing.total_expenses += Math.abs(amount)
-        }
-
-        existing.net = existing.total_revenue - existing.total_expenses
-        monthMap.set(month, existing)
-      }
-
-      setMonthlySummary(
-        Array.from(monthMap.values()).sort((a, b) => a.month.localeCompare(b.month))
-      )
-
-      const { data: categoryData, error: categoryError } = await supabase
-        .from('transactions')
-        .select('category, amount')
-        .eq('branch_id', branchId)
-        .gte('date', startDate)
-        .lte('date', endDate)
-        .lt('amount', 0)
-        .neq('category', 'Prêts')
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-
-      if (categoryError) throw categoryError
-
-      const categoryMap = new Map<string, { total: number; count: number }>()
-      for (const tx of categoryData || []) {
-        const existing = categoryMap.get(tx.category) || { total: 0, count: 0 }
-        existing.total += Math.abs(Number(tx.amount))
-        existing.count += 1
-        categoryMap.set(tx.category, existing)
-      }
-
+      setMonthlySummary(monthly)
       setCategoryTotals(
-        Array.from(categoryMap.entries())
-          .map(([category, { total, count }]) => ({ category, total, count }))
-          .sort((a, b) => b.total - a.total)
+        categories.map(({ category, total, count }) => ({ category, total, count }))
       )
-
-      const { data: salaryData, error: salaryError } = await supabase
-        .from('transactions')
-        .select('amount, employees(name)')
-        .eq('branch_id', branchId)
-        .eq('category', 'Salaires')
-        .gte('date', startDate)
-        .lte('date', endDate)
-        .not('employee_id', 'is', null)
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-
-      if (salaryError) throw salaryError
-
-      const employeeMap = new Map<string, { total: number; count: number }>()
-      for (const tx of salaryData || []) {
-        const name = (tx.employees as { name?: string } | null)?.name || 'Inconnu'
-        const existing = employeeMap.get(name) || { total: 0, count: 0 }
-        existing.total += Math.abs(Number(tx.amount))
-        existing.count += 1
-        employeeMap.set(name, existing)
-      }
-
       setEmployeeTotals(
-        Array.from(employeeMap.entries())
-          .map(([name, { total, count }]) => ({ name, total_paid: total, count }))
-          .sort((a, b) => b.total_paid - a.total_paid)
+        salaries.map(({ name, total_paid, count }) => ({ name, total_paid, count }))
       )
-
-      const { data: productData, error: productError } = await supabase
-        .from('transactions')
-        .select('amount, products(name)')
-        .eq('branch_id', branchId)
-        .eq('category', 'Fournisseurs')
-        .gte('date', startDate)
-        .lte('date', endDate)
-        .not('product_id', 'is', null)
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-
-      if (productError) throw productError
-
-      const productMap = new Map<string, { total: number; count: number }>()
-      for (const tx of productData || []) {
-        const name = (tx.products as { name?: string } | null)?.name || 'Inconnu'
-        const existing = productMap.get(name) || { total: 0, count: 0 }
-        existing.total += Math.abs(Number(tx.amount))
-        existing.count += 1
-        productMap.set(name, existing)
-      }
-
-      setProductTotals(
-        Array.from(productMap.entries())
-          .map(([name, { total, count }]) => ({ name, total, count }))
-          .sort((a, b) => b.total - a.total)
-      )
-
-      if (showDailyChart) {
-        const { data: dailyData, error: dailyError } = await supabase
-          .from('transactions')
-          .select('date, amount')
-          .eq('branch_id', branchId)
-          .gt('amount', 0)
-          .neq('category', 'Prêts')
-          .gte('date', startDate)
-          .lte('date', endDate)
-          .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-          .order('date', { ascending: true })
-
-        if (dailyError) throw dailyError
-
-        const dailyMap = new Map<string, number>()
-        for (const tx of dailyData || []) {
-          const key = tx.date
-          dailyMap.set(key, (dailyMap.get(key) || 0) + Number(tx.amount))
-        }
-
-        setDailyRevenue(
-          Array.from(dailyMap.entries()).map(([date, amount]) => ({
-            date,
-            amount,
-          }))
-        )
-      } else {
-        setDailyRevenue([])
-      }
-
-      const { data: subcategoryData, error: subcategoryError } = await supabase
-        .from('transactions')
-        .select('category, amount, subcategories(name)')
-        .eq('branch_id', branchId)
-        .in('category', Array.from(SUBCATEGORY_CATEGORIES))
-        .not('subcategory_id', 'is', null)
-        .gte('date', startDate)
-        .lte('date', endDate)
-        .lt('amount', 0)
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-
-      if (subcategoryError) throw subcategoryError
-
-      const nestedMap = new Map<string, Map<string, { total: number; count: number }>>()
-      for (const tx of subcategoryData || []) {
-        const category = tx.category
-        const subcategoryName =
-          (tx.subcategories as { name?: string } | null)?.name || 'Inconnu'
-        const categoryMapForSubcategories =
-          nestedMap.get(category) || new Map<string, { total: number; count: number }>()
-        const existing = categoryMapForSubcategories.get(subcategoryName) || {
-          total: 0,
-          count: 0,
-        }
-
-        existing.total += Math.abs(Number(tx.amount))
-        existing.count += 1
-        categoryMapForSubcategories.set(subcategoryName, existing)
-        nestedMap.set(category, categoryMapForSubcategories)
-      }
-
-      const nextSubcategoryBreakdown = new Map<string, SubcategoryBreakdownRow[]>()
-      for (const [category, values] of nestedMap.entries()) {
-        nextSubcategoryBreakdown.set(
-          category,
-          Array.from(values.entries())
-            .map(([name, { total, count }]) => ({ name, total, count }))
-            .sort((a, b) => b.total - a.total)
-        )
-      }
-
-      setSubcategoryBreakdown(nextSubcategoryBreakdown)
+      setProductTotals(products.map(({ name, total, count }) => ({ name, total, count })))
+      setDailyRevenue(daily)
+      setSubcategoryBreakdown(subcats)
       setExpandedCategories((current) => {
         const next = new Set<string>()
         for (const category of current) {
-          if (nextSubcategoryBreakdown.has(category)) next.add(category)
+          if (subcats.has(category)) next.add(category)
         }
         return next
       })
@@ -480,31 +308,8 @@ export default function ReportsPage() {
     setPieLoading(true)
     try {
       const { start, end } = getMonthRange(selectedPieMonth)
-      const { data, error } = await supabase
-        .from('transactions')
-        .select('category, amount')
-        .eq('branch_id', branchId)
-        .gte('date', start)
-        .lte('date', end)
-        .lt('amount', 0)
-        .neq('category', 'Prêts')
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-
-      if (error) throw error
-
-      const breakdownMap = new Map<string, number>()
-      for (const row of data || []) {
-        breakdownMap.set(
-          row.category,
-          (breakdownMap.get(row.category) || 0) + Math.abs(Number(row.amount))
-        )
-      }
-
-      setPieBreakdown(
-        Array.from(breakdownMap.entries())
-          .map(([category, total]) => ({ category, total }))
-          .sort((a, b) => b.total - a.total)
-      )
+      const breakdown = await getCategoryPie(branchId, start, end)
+      setPieBreakdown(breakdown.map(({ category, total }) => ({ category, total })))
     } catch {
       toast.error('Erreur lors du chargement du graphique par categorie')
     } finally {
@@ -556,23 +361,11 @@ export default function ReportsPage() {
     if (!branchId) return
     setExporting(true)
     try {
-      const { data, error } = await supabase
-        .from('transactions')
-        .select(`
-          date, category, amount, description,
-          employees(name), fixed_charges(name), products(name),
-          subcategories(name), subscriptions(name), loan_contacts(name),
-          investment_recipients(name)
-        `)
-        .eq('branch_id', branchId)
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-        .gte('date', startDate)
-        .lte('date', endDate)
-        .order('date', { ascending: true })
+      // Paginated fetch — pulls every matching row in 1000-row chunks, so the
+      // export is complete even past PostgREST's single-request cap.
+      const data = await fetchAllTransactionsForExport(branchId, startDate, endDate)
 
-      if (error) throw error
-
-      const exportData: ExportTransaction[] = ((data as unknown as ExportTxRow[]) || []).map((tx) => ({
+      const exportData: ExportTransaction[] = data.map((tx) => ({
         date: tx.date,
         category: tx.category,
         description: tx.description,

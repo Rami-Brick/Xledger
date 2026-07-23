@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { getEmployees, type Employee } from '@/features/employees/api'
-import { MAIN_VIEW_TRANSACTIONS_FILTER } from '@/features/transactions/api'
+import { getSalaryStatusByMonth } from '@/features/transactions/api'
 import { useBranch } from '@/features/branches/BranchProvider'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,12 +13,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { useCurrency } from '@/features/branches/useCurrency'
-import { supabase } from '@/lib/supabase'
 import { toast } from 'sonner'
 import InternalEntryField from './InternalEntryField'
 import {
   formatSalaryMonthLabel,
-  getEffectiveSalaryMonth,
   getMonthInputFromDate,
   normalizeSalaryMonth,
 } from '@/features/transactions/salaryMonth'
@@ -49,12 +47,8 @@ interface SalaryStatus {
   remaining: number
 }
 
-interface SalaryTransactionRow {
-  employee_id: string | null
-  amount: number
-  date: string
-  salary_month: string | null
-}
+// paid per employee, grouped by effective salary-month key 'YYYY-MM'.
+type PaidByMonth = Map<string, Map<string, number>>
 
 export default function SalairesForm({ date, initialData, onSubmit }: SalairesFormProps) {
   const { activeBranch } = useBranch()
@@ -62,7 +56,7 @@ export default function SalairesForm({ date, initialData, onSubmit }: SalairesFo
   const branchId = activeBranch?.id ?? null
   const [employees, setEmployees] = useState<Employee[]>([])
   const [salaryStatus, setSalaryStatus] = useState<SalaryStatus[]>([])
-  const [salaryTransactions, setSalaryTransactions] = useState<SalaryTransactionRow[]>([])
+  const [paidByMonth, setPaidByMonth] = useState<PaidByMonth>(new Map())
   const [selectedId, setSelectedId] = useState(initialData?.employee_id ?? '')
   const [amount, setAmount] = useState<number>(initialData?.amount ?? 0)
   const [salaryMonth, setSalaryMonth] = useState(
@@ -73,23 +67,20 @@ export default function SalairesForm({ date, initialData, onSubmit }: SalairesFo
   const [loading, setLoading] = useState(false)
   const isEditing = !!initialData
 
-  const buildSalaryStatus = (employeesData: Employee[], transactions: SalaryTransactionRow[], monthValue: string) => {
+  const buildSalaryStatus = (
+    employeesData: Employee[],
+    paid: PaidByMonth,
+    monthValue: string,
+  ) => {
+    // targetMonth is 'YYYY-MM-01'; the paid map is keyed by 'YYYY-MM'.
     const targetMonth = normalizeSalaryMonth(monthValue)
+    const monthKey = targetMonth ? targetMonth.slice(0, 7) : ''
+    const paidForMonth = paid.get(monthKey) ?? new Map<string, number>()
 
     return employeesData
       .filter((employee) => employee.is_active)
       .map((employee) => {
-        const employeeTransactions = transactions.filter(
-          (transaction) =>
-            transaction.employee_id === employee.id &&
-            getEffectiveSalaryMonth(transaction) === targetMonth
-        )
-
-        const paidThisMonth = employeeTransactions.reduce(
-          (sum, transaction) => sum + Math.abs(Number(transaction.amount)),
-          0
-        )
-
+        const paidThisMonth = paidForMonth.get(employee.id) ?? 0
         return {
           employee_id: employee.id,
           name: employee.name,
@@ -104,24 +95,16 @@ export default function SalairesForm({ date, initialData, onSubmit }: SalairesFo
     if (!branchId) return
     const load = async () => {
       try {
-        const [employeesData, transactionsResult] = await Promise.all([
+        const [employeesData, paid] = await Promise.all([
           getEmployees(branchId),
-          supabase
-            .from('transactions')
-            .select('employee_id, amount, date, salary_month')
-            .eq('branch_id', branchId)
-            .eq('category', 'Salaires')
-            .or(MAIN_VIEW_TRANSACTIONS_FILTER)
+          getSalaryStatusByMonth(branchId),
         ])
 
-        if (transactionsResult.error) throw transactionsResult.error
-
         const activeEmployees = employeesData.filter((employee) => employee.is_active)
-        const transactions = (transactionsResult.data || []) as SalaryTransactionRow[]
 
         setEmployees(activeEmployees)
-        setSalaryTransactions(transactions)
-        setSalaryStatus(buildSalaryStatus(activeEmployees, transactions, salaryMonth))
+        setPaidByMonth(paid)
+        setSalaryStatus(buildSalaryStatus(activeEmployees, paid, salaryMonth))
       } catch {
         toast.error('Erreur lors du chargement des employes')
       }
@@ -138,8 +121,8 @@ export default function SalairesForm({ date, initialData, onSubmit }: SalairesFo
 
   useEffect(() => {
     if (employees.length === 0) return
-    setSalaryStatus(buildSalaryStatus(employees, salaryTransactions, salaryMonth))
-  }, [employees, salaryMonth, salaryTransactions])
+    setSalaryStatus(buildSalaryStatus(employees, paidByMonth, salaryMonth))
+  }, [employees, salaryMonth, paidByMonth])
 
   const selectedEmployee = employees.find((employee) => employee.id === selectedId)
   const selectedStatus = salaryStatus.find((status) => status.employee_id === selectedId)
@@ -148,7 +131,7 @@ export default function SalairesForm({ date, initialData, onSubmit }: SalairesFo
   const handleEmployeeChange = (id: string) => {
     setSelectedId(id)
     if (!isEditing) {
-      const status = buildSalaryStatus(employees, salaryTransactions, salaryMonth).find(
+      const status = buildSalaryStatus(employees, paidByMonth, salaryMonth).find(
         (item) => item.employee_id === id
       )
       if (status && status.remaining > 0) {
@@ -183,18 +166,10 @@ export default function SalairesForm({ date, initialData, onSubmit }: SalairesFo
       }
 
       if (branchId) {
-        const { data, error } = await supabase
-          .from('transactions')
-          .select('employee_id, amount, date, salary_month')
-          .eq('branch_id', branchId)
-          .eq('category', 'Salaires')
-          .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-
-        if (error) throw error
-
-        const transactions = (data || []) as SalaryTransactionRow[]
-        setSalaryTransactions(transactions)
-        setSalaryStatus(buildSalaryStatus(employees, transactions, salaryMonth))
+        // Refresh the paid-per-month map so the prefill reflects the new payment.
+        const paid = await getSalaryStatusByMonth(branchId)
+        setPaidByMonth(paid)
+        setSalaryStatus(buildSalaryStatus(employees, paid, salaryMonth))
       }
     } finally {
       setLoading(false)
@@ -231,7 +206,7 @@ export default function SalairesForm({ date, initialData, onSubmit }: SalairesFo
             setSalaryMonthTouched(true)
 
             if (!isEditing && selectedId) {
-              const status = buildSalaryStatus(employees, salaryTransactions, nextSalaryMonth).find(
+              const status = buildSalaryStatus(employees, paidByMonth, nextSalaryMonth).find(
                 (item) => item.employee_id === selectedId
               )
 

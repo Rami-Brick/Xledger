@@ -14,9 +14,10 @@ import {
 import { toast } from 'sonner'
 import {
   CATEGORIES,
-  MAIN_VIEW_TRANSACTIONS_FILTER,
   deleteTransaction,
   getTransactions,
+  getCategorySummaryCurrentMonth,
+  getCategoryPeriodTotals,
   type Category,
 } from '@/features/transactions/api'
 import { categoryConfig, categoryCircleColor } from '@/features/transactions/categories'
@@ -50,7 +51,6 @@ import { useBranch } from '@/features/branches/BranchProvider'
 import BranchGlow from '@/features/branches/BranchGlow'
 import { formatDate } from '@/lib/format'
 import { useCurrency } from '@/features/branches/useCurrency'
-import { supabase } from '@/lib/supabase'
 import { cn } from '@/lib/utils'
 
 interface CategorySummary {
@@ -115,13 +115,6 @@ function getEntityName(transaction: TransactionRow): string {
   return transaction.description || ''
 }
 
-function getCurrentMonthRange() {
-  const now = new Date()
-  const start = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0]
-  const end = now.toISOString().split('T')[0]
-  return { start, end }
-}
-
 function getLoanEntryType(amount: number) {
   return amount >= 0 ? 'Recu' : 'Rendu'
 }
@@ -174,35 +167,16 @@ export default function CategoriesPage() {
     if (!branchId) return
     setLoading(true)
     try {
-      const { start, end } = getCurrentMonthRange()
-      const { data, error } = await supabase
-        .from('transactions')
-        .select('category, amount')
-        .eq('branch_id', branchId)
-        .gte('date', start)
-        .lte('date', end)
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER)
+      // Current-month per-category totals, aggregated server-side.
+      const rows = await getCategorySummaryCurrentMonth(branchId)
+      const byCategory = new Map(rows.map((r) => [r.category, r]))
 
-      if (error) throw error
-
-      const map = new Map<string, { count: number; total: number }>()
-      for (const category of CATEGORIES) {
-        map.set(category, { count: 0, total: 0 })
-      }
-
-      for (const transaction of data || []) {
-        const existing = map.get(transaction.category)
-        if (!existing) continue
-        existing.count += 1
-        existing.total += Math.abs(Number(transaction.amount))
-      }
-
+      // Seed the full category list so every category shows (even with 0 rows).
       setSummaries(
-        Array.from(map.entries()).map(([category, { count, total }]) => ({
-          category,
-          count,
-          total,
-        }))
+        CATEGORIES.map((category) => {
+          const row = byCategory.get(category)
+          return { category, count: row?.count ?? 0, total: row?.total ?? 0 }
+        })
       )
     } catch {
       toast.error('Erreur chargement')
@@ -235,38 +209,13 @@ export default function CategoriesPage() {
       setInvestmentHistoryVisibleCount({})
     }
 
-    const now = new Date()
-    const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0]
-    const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0]
-    const lastMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0]
-
-    const [allTime, thisMonth, lastMonth] = await Promise.all([
-      supabase
-        .from('transactions')
-        .select('amount')
-        .eq('branch_id', branchId)
-        .eq('category', category)
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER),
-      supabase
-        .from('transactions')
-        .select('amount')
-        .eq('branch_id', branchId)
-        .eq('category', category)
-        .gte('date', thisMonthStart)
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER),
-      supabase
-        .from('transactions')
-        .select('amount')
-        .eq('branch_id', branchId)
-        .eq('category', category)
-        .gte('date', lastMonthStart)
-        .lte('date', lastMonthEnd)
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER),
-    ])
-
-    setAllTimeTotal((allTime.data || []).reduce((sum, transaction) => sum + Math.abs(Number(transaction.amount)), 0))
-    setThisMonthTotal((thisMonth.data || []).reduce((sum, transaction) => sum + Math.abs(Number(transaction.amount)), 0))
-    setLastMonthTotal((lastMonth.data || []).reduce((sum, transaction) => sum + Math.abs(Number(transaction.amount)), 0))
+    // All-time / this-month / last-month totals, aggregated server-side. Month
+    // boundaries are computed in SQL (fixes the old UTC off-by-one where the
+    // last day of the previous month leaked into "this month").
+    const periodTotals = await getCategoryPeriodTotals(branchId, category)
+    setAllTimeTotal(periodTotals.allTime)
+    setThisMonthTotal(periodTotals.thisMonth)
+    setLastMonthTotal(periodTotals.lastMonth)
 
     switch (category) {
       case 'Charges fixes':
