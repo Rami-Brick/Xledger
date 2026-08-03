@@ -109,6 +109,69 @@ export async function getTransactions(filters: GetTransactionsFilters) {
   return data
 }
 
+export interface TransactionsPageFilters {
+  branchId: string
+  category?: Category
+  startDate?: string
+  endDate?: string
+  search?: string
+  type?: 'expense' | 'revenue'
+  includeInternal?: boolean
+  page?: number // 1-based
+  pageSize?: number
+}
+
+// A History row as returned by the transactions_page RPC: all transaction
+// columns plus a pre-resolved entity_name (employee/product/etc.).
+export type TransactionPageRow = Transaction & { entity_name: string | null }
+
+// Server-paginated History rows. Search/type/category/date/internal are all
+// applied server-side (see transactions_page RPC), so results are correct past
+// the 1000-row cap and consistent with getTransactionsSummary.
+export async function getTransactionsPage(
+  filters: TransactionsPageFilters,
+): Promise<TransactionPageRow[]> {
+  const page = Math.max(filters.page ?? 1, 1)
+  const pageSize = filters.pageSize ?? 50
+  const { data, error } = await supabase.rpc('transactions_page', {
+    p_branch_id: filters.branchId,
+    p_category: filters.category ?? null,
+    p_start: filters.startDate ?? null,
+    p_end: filters.endDate ?? null,
+    p_include_internal: filters.includeInternal ?? false,
+    p_type: filters.type ?? null,
+    p_search: filters.search ?? null,
+    p_limit: pageSize,
+    p_offset: (page - 1) * pageSize,
+  })
+  if (error) throw error
+  return ((data as TransactionPageRow[] | null) ?? [])
+}
+
+export interface TransactionsSummary {
+  total: number
+  count: number
+}
+
+// Header total + count honoring the same filters as getTransactionsPage, over
+// ALL matching rows (server-side aggregation — not just the loaded page).
+export async function getTransactionsSummary(
+  filters: TransactionsPageFilters,
+): Promise<TransactionsSummary> {
+  const { data, error } = await supabase.rpc('transactions_summary', {
+    p_branch_id: filters.branchId,
+    p_category: filters.category ?? null,
+    p_start: filters.startDate ?? null,
+    p_end: filters.endDate ?? null,
+    p_include_internal: filters.includeInternal ?? false,
+    p_type: filters.type ?? null,
+    p_search: filters.search ?? null,
+  })
+  if (error) throw error
+  const r = (data as Array<Record<string, unknown>> | null)?.[0]
+  return { total: Number(r?.total ?? 0), count: Number(r?.count ?? 0) }
+}
+
 export async function updateTransaction(id: string, updates: Partial<TransactionInsert>) {
   const { data, error } = await supabase
     .from('transactions')
