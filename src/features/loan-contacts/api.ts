@@ -42,39 +42,26 @@ export async function deleteLoanContact(id: string) {
   if (error) throw error
 }
 
-// Get loan balance per contact (total lent - total repaid) for the active branch
-export async function getLoanBalances(branchId: string) {
-  const { data, error } = await supabase
-    .from('transactions')
-    .select('loan_contact_id, amount, loan_contacts(name)')
-    .eq('branch_id', branchId)
-    .eq('category', 'Prêts')
-    .not('loan_contact_id', 'is', null)
+export interface LoanBalance {
+  loan_contact_id: string
+  name: string
+  total_lent: number
+  total_repaid: number
+  remaining: number
+}
 
+// Loan balance per contact (total lent − total repaid) for the active branch.
+// Aggregated server-side (loan_balances RPC) so it is correct past 1000 rows.
+// Sign convention unchanged: amount>0 = reçu (lent), else = rendu (repaid, ABS).
+export async function getLoanBalances(branchId: string): Promise<LoanBalance[]> {
+  const { data, error } = await supabase.rpc('loan_balances', { p_branch_id: branchId })
   if (error) throw error
 
-  const balances = new Map<string, { name: string; lent: number; repaid: number }>()
-
-  for (const tx of data || []) {
-    const id = tx.loan_contact_id as string
-    const name = (tx.loan_contacts as any)?.name || 'Inconnu'
-    const existing = balances.get(id) || { name, lent: 0, repaid: 0 }
-    const amount = Number(tx.amount)
-    if (amount > 0) {
-      // Reçu — money came in (company received a loan)
-      existing.lent += amount
-    } else {
-      // Rendu — money went out (company paid back)
-      existing.repaid += Math.abs(amount)
-    }
-    balances.set(id, existing)
-  }
-
-  return Array.from(balances.entries()).map(([id, { name, lent, repaid }]) => ({
-    loan_contact_id: id,
-    name,
-    total_lent: lent,
-    total_repaid: repaid,
-    remaining: lent - repaid,
+  return ((data as Array<Record<string, unknown>> | null) ?? []).map((r) => ({
+    loan_contact_id: String(r.loan_contact_id),
+    name: String(r.name),
+    total_lent: Number(r.total_lent ?? 0),
+    total_repaid: Number(r.total_repaid ?? 0),
+    remaining: Number(r.remaining ?? 0),
   }))
 }

@@ -54,35 +54,26 @@ export async function deleteInvestmentRecipient(id: string) {
   if (error) throw error
 }
 
-// Per-recipient invested/returned/net for the active branch.
-// Sign convention: negative tx amount = Investi (money out), positive = Retour.
-export async function getInvestmentBalances(branchId: string) {
-  const { data, error } = await supabase
-    .from('transactions')
-    .select('investment_recipient_id, amount, investment_recipients(name)')
-    .eq('branch_id', branchId)
-    .eq('category', 'Investissements')
-    .not('investment_recipient_id', 'is', null)
+export interface InvestmentBalance {
+  investment_recipient_id: string
+  name: string
+  total_invested: number
+  total_returned: number
+  net_invested: number
+}
 
+// Per-recipient invested/returned/net for the active branch. Aggregated
+// server-side (investment_balances RPC) so it is correct past 1000 rows.
+// Sign convention unchanged: negative amount = Investi (money out), else = Retour.
+export async function getInvestmentBalances(branchId: string): Promise<InvestmentBalance[]> {
+  const { data, error } = await supabase.rpc('investment_balances', { p_branch_id: branchId })
   if (error) throw error
 
-  const balances = new Map<string, { name: string; invested: number; returned: number }>()
-
-  for (const tx of data || []) {
-    const id = tx.investment_recipient_id as string
-    const name = (tx.investment_recipients as any)?.name || 'Inconnu'
-    const existing = balances.get(id) || { name, invested: 0, returned: 0 }
-    const amount = Number(tx.amount)
-    if (amount < 0) existing.invested += Math.abs(amount)
-    else existing.returned += amount
-    balances.set(id, existing)
-  }
-
-  return Array.from(balances.entries()).map(([id, { name, invested, returned }]) => ({
-    investment_recipient_id: id,
-    name,
-    total_invested: invested,
-    total_returned: returned,
-    net_invested: invested - returned,
+  return ((data as Array<Record<string, unknown>> | null) ?? []).map((r) => ({
+    investment_recipient_id: String(r.investment_recipient_id),
+    name: String(r.name),
+    total_invested: Number(r.total_invested ?? 0),
+    total_returned: Number(r.total_returned ?? 0),
+    net_invested: Number(r.net_invested ?? 0),
   }))
 }

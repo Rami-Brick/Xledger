@@ -8,8 +8,10 @@ import BranchGlow from '@/features/branches/BranchGlow'
 import {
   CATEGORIES,
   deleteTransaction,
-  getTransactions,
+  getTransactionsPage,
+  getTransactionsSummary,
   type Category,
+  type TransactionPageRow,
 } from '@/features/transactions/api'
 import {
   formatSalaryMonthLabel,
@@ -53,41 +55,12 @@ function FilterField({ label, children }: { label: string; children: ReactNode }
   )
 }
 
-interface TransactionRow {
-  id: string
-  created_at: string
-  date: string
-  salary_month: string | null
-  category: Category
-  amount: number
-  description: string | null
-  is_internal: boolean | null
-  employee_id: string | null
-  fixed_charge_id: string | null
-  product_id: string | null
-  subcategory_id: string | null
-  subscription_id: string | null
-  loan_contact_id: string | null
-  investment_recipient_id: string | null
-  fixed_charge_request_id: string | null
-  employees: { name: string } | null
-  fixed_charges: { name: string } | null
-  products: { name: string } | null
-  subcategories: { name: string } | null
-  subscriptions: { name: string } | null
-  loan_contacts: { name: string } | null
-  investment_recipients: { name: string } | null
-}
+// Rows come from the transactions_page RPC: all transaction columns plus a
+// pre-resolved entity_name (employee/product/etc.).
+type TransactionRow = TransactionPageRow
 
 function getEntityName(transaction: TransactionRow): string {
-  if (transaction.employees) return transaction.employees.name
-  if (transaction.fixed_charges) return transaction.fixed_charges.name
-  if (transaction.products) return transaction.products.name
-  if (transaction.subcategories) return transaction.subcategories.name
-  if (transaction.subscriptions) return transaction.subscriptions.name
-  if (transaction.loan_contacts) return transaction.loan_contacts.name
-  if (transaction.investment_recipients) return transaction.investment_recipients.name
-  return ''
+  return transaction.entity_name ?? ''
 }
 
 function getCategoryFilterFromSearchParams(searchParams: URLSearchParams) {
@@ -103,14 +76,19 @@ const PAGE_SIZE = 50
 
 export default function HistoryPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const [allTransactions, setAllTransactions] = useState<TransactionRow[]>([])
+  // Rows are loaded page-by-page from the server and accumulated here.
+  const [visibleTransactions, setVisibleTransactions] = useState<TransactionRow[]>([])
+  const [summary, setSummary] = useState<{ total: number; count: number }>({ total: 0, count: 0 })
   const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [page, setPage] = useState(1)
   const [deleteTarget, setDeleteTarget] = useState<TransactionRow | null>(null)
   const [editTarget, setEditTarget] = useState<TransactionRow | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
 
   const [search, setSearch] = useState('')
+  // Debounced search term actually sent to the server (avoids a query per keystroke).
+  const [searchTerm, setSearchTerm] = useState('')
   const [categoryFilter, setCategoryFilter] = useState<string>(() =>
     getCategoryFilterFromSearchParams(searchParams)
   )
@@ -125,58 +103,92 @@ export default function HistoryPage() {
   const { format: formatAmount } = useCurrency()
   const branchId = activeBranch?.id ?? null
 
-  const fetchTransactions = useCallback(async () => {
-    if (!branchId) return
-    setLoading(true)
-    try {
-      const data = await getTransactions({
-        branchId,
-        category: categoryFilter !== 'all' ? (categoryFilter as Category) : undefined,
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
-        includeInternal: showInternalEntries,
-      })
+  // Debounce the search box → searchTerm (250ms).
+  useEffect(() => {
+    const id = setTimeout(() => setSearchTerm(search), 250)
+    return () => clearTimeout(id)
+  }, [search])
 
-      setAllTransactions(data as TransactionRow[])
+  // The current filter set, as sent to the paginated RPCs.
+  const filterArgs = useMemo(
+    () => ({
+      branchId: branchId ?? '',
+      category: categoryFilter !== 'all' ? (categoryFilter as Category) : undefined,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      includeInternal: showInternalEntries,
+      type: (typeFilter === 'expense' || typeFilter === 'revenue' ? typeFilter : undefined) as
+        | 'expense'
+        | 'revenue'
+        | undefined,
+      search: searchTerm || undefined,
+    }),
+    [branchId, categoryFilter, startDate, endDate, showInternalEntries, typeFilter, searchTerm]
+  )
+
+  // Load page 1 + the header summary whenever the filters change. A request
+  // token guards against out-of-order responses on fast filter/branch changes.
+  useEffect(() => {
+    if (!branchId) return
+    let cancelled = false
+    setLoading(true)
+    setPage(1)
+    ;(async () => {
+      try {
+        const [rows, sum] = await Promise.all([
+          getTransactionsPage({ ...filterArgs, page: 1, pageSize: PAGE_SIZE }),
+          getTransactionsSummary(filterArgs),
+        ])
+        if (cancelled) return
+        setVisibleTransactions(rows)
+        setSummary(sum)
+      } catch {
+        if (!cancelled) toast.error('Erreur lors du chargement des transactions')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [branchId, filterArgs])
+
+  const loadMore = useCallback(async () => {
+    if (!branchId || loadingMore) return
+    const nextPage = page + 1
+    setLoadingMore(true)
+    try {
+      const rows = await getTransactionsPage({
+        ...filterArgs,
+        page: nextPage,
+        pageSize: PAGE_SIZE,
+      })
+      setVisibleTransactions((current) => [...current, ...rows])
+      setPage(nextPage)
     } catch {
       toast.error('Erreur lors du chargement des transactions')
     } finally {
-      setLoading(false)
+      setLoadingMore(false)
     }
-  }, [branchId, categoryFilter, endDate, showInternalEntries, startDate])
+  }, [branchId, filterArgs, loadingMore, page])
 
-  const transactions = useMemo(() => {
-    let filtered = allTransactions
-
-    if (search) {
-      const term = search.toLowerCase()
-      filtered = filtered.filter((transaction) => {
-        const entityName = getEntityName(transaction).toLowerCase()
-        const description = (transaction.description ?? '').toLowerCase()
-        const category = transaction.category.toLowerCase()
-        return entityName.includes(term) || description.includes(term) || category.includes(term)
-      })
+  const fetchTransactions = useCallback(async () => {
+    // Reload the current view from page 1 (used after a delete).
+    if (!branchId) return
+    try {
+      const [rows, sum] = await Promise.all([
+        getTransactionsPage({ ...filterArgs, page: 1, pageSize: PAGE_SIZE }),
+        getTransactionsSummary(filterArgs),
+      ])
+      setVisibleTransactions(rows)
+      setSummary(sum)
+      setPage(1)
+    } catch {
+      toast.error('Erreur lors du chargement des transactions')
     }
+  }, [branchId, filterArgs])
 
-    if (typeFilter === 'expense') {
-      filtered = filtered.filter((transaction) => transaction.amount < 0)
-    } else if (typeFilter === 'revenue') {
-      filtered = filtered.filter((transaction) => transaction.amount > 0)
-    }
-
-    return filtered
-  }, [allTransactions, search, typeFilter])
-
-  const visibleTransactions = useMemo(
-    () => transactions.slice(0, page * PAGE_SIZE),
-    [transactions, page]
-  )
-
-  useEffect(() => { setPage(1) }, [transactions])
-
-  useEffect(() => {
-    fetchTransactions()
-  }, [fetchTransactions])
+  const totalCount = summary.count
 
   useEffect(() => {
     const categoryFromUrl = getCategoryFilterFromSearchParams(searchParams)
@@ -253,7 +265,9 @@ export default function HistoryPage() {
     startDate ||
     endDate ||
     showInternalEntries
-  const totalAmount = transactions.reduce((sum, transaction) => sum + transaction.amount, 0)
+  // Header total is the server-computed sum over ALL matching rows (not just the
+  // loaded pages), so it stays correct regardless of how many pages are visible.
+  const totalAmount = summary.total
   const showRowActions = canEditTransactions || canDeleteTransactions
 
   const activeFilterCount =
@@ -270,7 +284,7 @@ export default function HistoryPage() {
       <div className="relative z-10 space-y-4">
       {/* Top row — Total (left), count (middle), toolbar (right) */}
       <div className="flex flex-wrap items-center gap-2">
-        {transactions.length > 0 && (
+        {totalCount > 0 && (
           <span
             className={cn(
               'text-xl font-semibold tracking-tight tabular-nums md:text-2xl',
@@ -282,9 +296,9 @@ export default function HistoryPage() {
           </span>
         )}
         <span className="ml-auto text-[11px] text-white/46">
-          {visibleTransactions.length < transactions.length
-            ? `${visibleTransactions.length} / ${transactions.length} transactions`
-            : `${transactions.length} transaction${transactions.length !== 1 ? 's' : ''}`}
+          {visibleTransactions.length < totalCount
+            ? `${visibleTransactions.length} / ${totalCount} transactions`
+            : `${totalCount} transaction${totalCount !== 1 ? 's' : ''}`}
           {hasActiveFilters ? ' · filtré' : ''}
         </span>
 
@@ -448,7 +462,7 @@ export default function HistoryPage() {
         <GlassPanel className="p-6">
           <p className="py-6 text-center text-sm text-white/46">Chargement...</p>
         </GlassPanel>
-      ) : transactions.length === 0 ? (
+      ) : totalCount === 0 ? (
         <GlassPanel className="p-6">
           <div className="flex flex-col items-center gap-3 py-12 text-center text-white/60">
             <p className="text-sm">Aucune transaction trouvee.</p>
@@ -597,14 +611,17 @@ export default function HistoryPage() {
               )
             })}
 
-            {visibleTransactions.length < transactions.length && (
+            {visibleTransactions.length < totalCount && (
               <div className="pt-3 text-center">
                 <PillButton
                   variant="glass"
                   size="sm"
-                  onClick={() => setPage((p) => p + 1)}
+                  onClick={loadMore}
+                  disabled={loadingMore}
                 >
-                  Charger plus ({transactions.length - visibleTransactions.length} restants)
+                  {loadingMore
+                    ? 'Chargement...'
+                    : `Charger plus (${totalCount - visibleTransactions.length} restants)`}
                 </PillButton>
               </div>
             )}

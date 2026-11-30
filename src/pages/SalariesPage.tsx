@@ -14,7 +14,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { MAIN_VIEW_TRANSACTIONS_FILTER } from '@/features/transactions/api'
+import { getSalaryStatus } from '@/features/transactions/api'
 import {
   Select,
   SelectContent,
@@ -130,31 +130,17 @@ export default function SalariesPage() {
 
       if (employeesError) throw employeesError
 
-      const transactionsQuery = supabase
-        .from('transactions')
-        .select('employee_id, amount, date, salary_month')
-        .eq('branch_id', branchId)
-        .eq('category', 'Salaires')
-        .or(MAIN_VIEW_TRANSACTIONS_FILTER)
-
-      const { data: transactions, error: transactionsError } = await transactionsQuery
-      if (transactionsError) throw transactionsError
-
-      const filteredTransactions = isAllTime
-        ? transactions || []
-        : (transactions || []).filter(
-            (transaction) =>
-              getEffectiveSalaryMonth(transaction) === normalizeSalaryMonth(selectedMonth),
-          )
+      // Salary "paid" is aggregated server-side (salary_status RPC), with the
+      // same effective-month attribution (COALESCE(salary_month, date)). null
+      // month = all-time. This avoids the 1000-row cap on the old client sum.
+      const paidByEmployee = await getSalaryStatus(
+        branchId,
+        isAllTime ? null : selectedMonth,
+      )
 
       const statusList: SalaryStatus[] = (employees || []).map((employee) => {
-        const employeeTransactions = filteredTransactions.filter(
-          (transaction) => transaction.employee_id === employee.id,
-        )
-        const paidInPeriod = employeeTransactions.reduce(
-          (sum, transaction) => sum + Math.abs(Number(transaction.amount)),
-          0,
-        )
+        const paid = paidByEmployee.get(employee.id)
+        const paidInPeriod = paid?.paid_in_period ?? 0
 
         return {
           employee_id: employee.id,
@@ -164,7 +150,7 @@ export default function SalariesPage() {
           pay_day: employee.pay_day,
           paid_in_period: paidInPeriod,
           remaining: Number(employee.base_salary) - paidInPeriod,
-          payment_count: employeeTransactions.length,
+          payment_count: paid?.payment_count ?? 0,
         }
       })
 
